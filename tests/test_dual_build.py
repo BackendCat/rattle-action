@@ -429,6 +429,109 @@ out.chmod(out.stat().st_mode | stat.S_IXUSR)
             self.assertEqual(outputs3.get("rattle-status"), "passed")
             self.assertEqual(outputs3.get("axiom-count"), "0")
 
+    def test_rustc_needs_strip_checks_rattle_attrs_and_ignores_comments_and_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            # Plain .rs crate with Cargo.toml and comments/strings mentioning requires/ensures/ghost.
+            plain = tmp / "plain-crate"
+            (plain / "src").mkdir(parents=True)
+            (plain / "Cargo.toml").write_text(
+                '[package]\nname = "custom-pkg"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (plain / "src" / "main.rs").write_text(
+                "// This function requires valid input and ensures clean output.\n"
+                'fn main() { let _s = "ghost requires { x } #[total]"; }\n',
+                encoding="utf-8",
+            )
+            self.assertFalse(dual_build.rustc_needs_strip(plain))
+
+            # .rs crate with Cargo.toml that uses #[total] (no requires/ensures/dialect) MUST strip.
+            annotated = tmp / "annotated-crate"
+            (annotated / "src").mkdir(parents=True)
+            (annotated / "Cargo.toml").write_text(
+                '[package]\nname = "annotated"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (annotated / "src" / "main.rs").write_text(
+                "#[total]\nfn f(x: u8) -> u8 { x }\nfn main() { let _ = f(1); }\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(dual_build.rustc_needs_strip(annotated))
+
+    def test_plain_rs_crate_resolves_manifest_package_name_with_multiple_bins(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            crate = tmp / "my-dir"
+            (crate / "src").mkdir(parents=True)
+            (crate / "Cargo.toml").write_text(
+                '[package]\nname = "custom-pkg"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (crate / "src" / "main.rs").write_text(
+                '// requires nothing\nfn main() { println!("ok"); }\n',
+                encoding="utf-8",
+            )
+
+            fake_bin = tmp / "fake-bin"
+            _write_executable(
+                fake_bin / "cargo",
+                f"""#!{sys.executable}
+import json, stat, sys
+from pathlib import Path
+manifest = Path(sys.argv[sys.argv.index("--manifest-path") + 1]).resolve()
+for bin_name in ("helper-bin", "custom-pkg"):
+    exe = manifest.parent / "target" / "debug" / bin_name
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    print(json.dumps({{
+        "reason": "compiler-artifact",
+        "manifest_path": str(manifest),
+        "target": {{"kind": ["bin"], "name": bin_name}},
+        "executable": str(exe),
+    }}))
+""",
+            )
+            rattle_home = tmp / "rattle-home"
+            _write_executable(
+                rattle_home / "bin" / "rattle-run",
+                f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+""",
+            )
+            work_dir = tmp / "work"
+            gh_out = tmp / "gh_out.txt"
+            argv = [
+                "dual_build.py",
+                "--crate",
+                str(crate),
+                "--work-dir",
+                str(work_dir),
+                "--rattle-home",
+                str(rattle_home),
+            ]
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "GITHUB_OUTPUT": str(gh_out),
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(sys, "argv", argv),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = dual_build.main()
+            self.assertEqual(rc, 0)
+            self.assertFalse((work_dir / "rustc-view").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -19,15 +20,22 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from scan_crate import (  # noqa: E402
     AXIOM_LINE,
+    _strip_comments_and_strings,
     declared_axioms,
+    iter_sources,
     parse_axiom_file,
     scan_dialect,
     scan_unproved,
 )
-from strip_dialect import strip_source, strip_tree  # noqa: E402
+from strip_dialect import ATTRS, strip_source, strip_tree  # noqa: E402
 
 THEOREM_AXIOMS = re.compile(r"--@ axioms \[([^\]]*)\]")
 CONDITIONAL_VERDICT = "conditional: its proofs may use these axioms"
+RATTLE_SYNTAX = re.compile(
+    r"\b(?:requires|ensures)\s*\{|\bghost\b|\bprove\s*!|#!?\[\s*(?:"
+    + "|".join(ATTRS)
+    + r")\b"
+)
 
 
 def die(message: str, code: int = 1) -> None:
@@ -188,12 +196,24 @@ def existing_cargo_manifest(crate: Path) -> Path | None:
     return manifest if manifest.is_file() else None
 
 
+def cargo_package_name(manifest: Path, fallback: str) -> str:
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return fallback
+    pkg = data.get("package")
+    if isinstance(pkg, dict) and isinstance(pkg.get("name"), str) and pkg["name"]:
+        return pkg["name"]
+    return fallback
+
+
 def rustc_needs_strip(crate: Path) -> bool:
-    if any(crate.rglob("*.rt")):
+    sources = iter_sources(crate)
+    if any(path.suffix == ".rt" for path in sources):
         return True
-    for path in crate.rglob("*.rs"):
-        text = path.read_text(encoding="utf-8")
-        if re.search(r"\b(requires|ensures|ghost)\b|#!\[\s*dialect|prove!", text):
+    for path in sources:
+        text = _strip_comments_and_strings(path.read_text(encoding="utf-8"))
+        if RATTLE_SYNTAX.search(text):
             return True
     return existing_cargo_manifest(crate) is None
 
@@ -421,11 +441,7 @@ def main() -> int:
                 print(built.stdout)
                 print(built.stderr, file=sys.stderr)
                 raise RuntimeError("cargo build failed for rustc crate")
-            package = name
-            cargo_toml = manifest.read_text(encoding="utf-8")
-            match = re.search(r'(?m)^name\s*=\s*"([^"]+)"', cargo_toml)
-            if match:
-                package = match.group(1)
+            package = cargo_package_name(manifest, name)
             rustc_bin = cargo_bin(manifest, package, built.stdout)
         elif rustc_needs_strip(rattle_crate):
             manifest = write_cargo_view(rattle_crate, work / "rustc-view", name)
@@ -463,7 +479,8 @@ def main() -> int:
                 print(built.stdout)
                 print(built.stderr, file=sys.stderr)
                 raise RuntimeError("cargo build failed")
-            rustc_bin = cargo_bin(manifest, name, built.stdout)
+            package = cargo_package_name(manifest, name)
+            rustc_bin = cargo_bin(manifest, package, built.stdout)
         rustc_code = run_program(rustc_bin, prog_args, rustc_stdout, rustc_stderr)
         if rustc_code != 0:
             status["rustc"] = f"failed (exit {rustc_code})"
