@@ -26,9 +26,9 @@ DIALECT_PATTERNS = (
     (re.compile(r"repr\s*\(\s*packed"), "repr(packed) is outside Rattle's dialect"),
 )
 
-PROVED_FALSE = re.compile(r"proved\s*=\s*False")
+PROVED_FALSE = re.compile(r"\bproved\s*=\s*False\b")
 AXIOM_LINE = re.compile(r"^\s*axiom\s+([A-Za-z0-9_.'-]+)", re.MULTILINE)
-BUILD_AXIOMS = re.compile(r"axioms\s*=\s*(?:\[(.*?)\]|\((.*?)\))", re.DOTALL)
+BUILD_AXIOMS = re.compile(r"\baxioms\s*=\s*(?:\[(.*?)\]|\((.*?)\))", re.DOTALL)
 STRING = re.compile(r'"([^"]+)"|\'([^\']+)\'')
 
 
@@ -89,11 +89,46 @@ def scan_dialect(crate: Path) -> list[str]:
     return errors
 
 
+def _strip_starlark_comments(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'"):
+            quote = text[i : i + 3] if text[i : i + 3] == ch * 3 else ch
+            out.append(quote)
+            i += len(quote)
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    out.append(text[i : i + 2])
+                    i += 2
+                    continue
+                if text.startswith(quote, i):
+                    out.append(quote)
+                    i += len(quote)
+                    break
+                if len(quote) == 1 and text[i] == "\n":
+                    out.append("\n")
+                    i += 1
+                    break
+                out.append(text[i])
+                i += 1
+            continue
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def scan_unproved(crate: Path) -> list[str]:
     errors: list[str] = []
     for path in _iter_crate_files(crate):
         if path.name in {"BUILD", "BUILD.bazel", "MODULE.bazel"} or path.suffix == ".bzl":
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = _strip_starlark_comments(path.read_text(encoding="utf-8", errors="replace"))
             if PROVED_FALSE.search(text):
                 errors.append(
                     f"{path}: proved = False skips proofs; dual-build requires a proved rattle verdict"
@@ -110,7 +145,7 @@ def declared_axioms(crate: Path) -> set[str]:
             if not AXIOM_LINE.search(text) and text.strip():
                 names.add(path.name)
         if path.name in {"BUILD", "BUILD.bazel"} or path.suffix == ".bzl":
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = _strip_starlark_comments(path.read_text(encoding="utf-8", errors="replace"))
             for list_block, tuple_block in BUILD_AXIOMS.findall(text):
                 block = list_block or tuple_block
                 for dq, sq in STRING.findall(block):

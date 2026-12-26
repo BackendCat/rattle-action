@@ -76,6 +76,29 @@ class ScanCrateTests(unittest.TestCase):
             self.assertEqual(scan_unproved(crate), [])
             self.assertEqual(declared_axioms(crate), set())
 
+    def test_starlark_comments_do_not_hide_axioms_or_trigger_false_positives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp)
+            (crate / "BUILD.bazel").write_text(
+                "# Never set proved = False; dual-build requires proved verdicts.\n"
+                "rattle_binary(\n"
+                '    name = "app",\n'
+                "    unproved = False,\n"
+                '    # axioms = ["commented.ax"],\n'
+                "    axioms = [\n"
+                '        "first.ax",  # see [tracking issue]\n'
+                '        "hidden.ax",\n'
+                '        "hash#name.ax",\n'
+                "    ],\n"
+                ")\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(scan_unproved(crate), [])
+            self.assertEqual(
+                declared_axioms(crate),
+                {"first.ax", "hidden.ax", "hash#name.ax"},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
