@@ -164,6 +164,17 @@ fn f(a: usize, b: usize) -> usize {
         src = "struct S { ghost cb: Result<fn() -> u8, E>, keep: usize }"
         self.assertEqual(strip_source(src).split(), "struct S { keep: usize }".split())
 
+    def test_strips_ghost_with_angles_inside_brackets_and_parens(self) -> None:
+        src = """
+struct S {
+    ghost buf: [u8; 1 << 4],
+    ghost mask: [u8; (1 < 2) as usize],
+    ghost wrapped: Result<[u8; 1 << 3], u8>,
+    keep: usize,
+}
+"""
+        self.assertEqual(strip_source(src).split(), "struct S { keep: usize, }".split())
+
     def test_strips_ghost_with_brackets_generics_and_inline_struct_close(self) -> None:
         src = """
 struct Complex {

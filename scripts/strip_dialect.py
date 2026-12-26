@@ -279,9 +279,15 @@ def _skip_ghost(text: str, i: int) -> int:
             depth_bracket += 1
         elif ch == "]":
             depth_bracket = max(0, depth_bracket - 1)
-        elif ch == "<" and depth_brace == 0:
+        elif ch == "<" and depth_brace == 0 and depth_paren == 0 and depth_bracket == 0:
             depth_angle += 1
-        elif ch == ">" and depth_brace == 0 and text[i - 1] != "-":
+        elif (
+            ch == ">"
+            and depth_brace == 0
+            and depth_paren == 0
+            and depth_bracket == 0
+            and text[i - 1] != "-"
+        ):
             depth_angle = max(0, depth_angle - 1)
         elif (
             ch in ",;"
