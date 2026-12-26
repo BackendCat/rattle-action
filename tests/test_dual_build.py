@@ -359,6 +359,76 @@ out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
                 )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_work_dir_inside_crate_does_not_recurse(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            crate = tmp / "crate"
+            (crate / "src").mkdir(parents=True)
+            (crate / "src" / "main.rt").write_text("#![dialect(Rust)]\nfn main() {}\n", encoding="utf-8")
+            rattle_run = f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+"""
+            work_dir = crate / ".dual-build"
+            rc, _, _, outputs = self._run_dual_build(
+                tmp, crate, rattle_run, extra_args=["--work-dir", str(work_dir)]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(outputs.get("rattle-status"), "passed")
+            self.assertEqual(outputs.get("rustc-status"), "passed")
+            self.assertFalse((work_dir / "rattle-crate" / ".dual-build").exists())
+
+    def test_reused_work_dir_clears_stale_rattle_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            crate = tmp / "crate"
+            (crate / "src").mkdir(parents=True)
+            (crate / "src" / "main.rt").write_text("#![dialect(Rust)]\nfn main() {}\n", encoding="utf-8")
+            work_dir = tmp / "work"
+
+            proved_clean = f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+out.with_suffix(".theorem").write_text("--@ theorem ok\\n", encoding="utf-8")
+"""
+            rc1, _, _, outputs1 = self._run_dual_build(
+                tmp, crate, proved_clean, extra_args=["--work-dir", str(work_dir)]
+            )
+            self.assertEqual(rc1, 0)
+            self.assertEqual(outputs1.get("rattle-status"), "passed")
+
+            # Second run produces a binary without a theorem: must fail closed rather
+            # than reusing the stale .theorem from the previous run.
+            unproved_no_theorem = f"""#!{sys.executable}
+import stat, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text("#!/bin/sh\\nprintf 'ok\\\\n'\\n", encoding="utf-8")
+out.chmod(out.stat().st_mode | stat.S_IXUSR)
+"""
+            rc2, stdout2, _, outputs2 = self._run_dual_build(
+                tmp, crate, unproved_no_theorem, extra_args=["--work-dir", str(work_dir)]
+            )
+            self.assertEqual(rc2, 1)
+            self.assertEqual(outputs2.get("rattle-status"), "failed")
+            self.assertIn("no theorem", stdout2)
+
+            # Third run is proved with zero axioms: must not fail on stale .verdict.axioms.
+            (work_dir / "rattle.verdict.axioms").write_text("axiom Stale.ax\n", encoding="utf-8")
+            rc3, _, _, outputs3 = self._run_dual_build(
+                tmp, crate, proved_clean, extra_args=["--work-dir", str(work_dir)]
+            )
+            self.assertEqual(rc3, 0)
+            self.assertEqual(outputs3.get("rattle-status"), "passed")
+            self.assertEqual(outputs3.get("axiom-count"), "0")
+
 
 if __name__ == "__main__":
     unittest.main()

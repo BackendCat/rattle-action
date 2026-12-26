@@ -59,10 +59,24 @@ def find_entry(crate: Path) -> Path:
     raise AssertionError
 
 
-def copy_crate(src: Path, dst: Path) -> None:
+def copy_crate(src: Path, dst: Path, exclude: Path | None = None) -> None:
     if dst.exists():
         shutil.rmtree(dst)
-    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("target", ".git"))
+    src_resolved = src.resolve()
+    dst_resolved = dst.resolve()
+    excluded = {dst_resolved}
+    if exclude is not None:
+        excluded.add(exclude.resolve())
+
+    def _ignore(dirpath: str, names: list[str]) -> set[str]:
+        ignored = {name for name in names if name in {"target", ".git"}}
+        base = Path(dirpath).resolve()
+        for name in names:
+            if (base / name) in excluded:
+                ignored.add(name)
+        return ignored
+
+    shutil.copytree(src_resolved, dst_resolved, ignore=_ignore)
 
 
 def apply_harness(crate: Path, harness: Path | None) -> None:
@@ -352,7 +366,7 @@ def main() -> int:
         return exit_code
 
     rattle_crate = work / "rattle-crate"
-    copy_crate(crate, rattle_crate)
+    copy_crate(crate, rattle_crate, exclude=work)
     apply_harness(rattle_crate, ns.harness.resolve() if ns.harness else None)
 
     scan_errors = scan_dialect(rattle_crate) + scan_unproved(rattle_crate)
@@ -472,6 +486,9 @@ def main() -> int:
         return finish()
 
     rattle_bin = work / "rattle.bin"
+    for stale in (rattle_bin, work / "rattle.theorem", work / "rattle.verdict.axioms"):
+        if stale.exists():
+            stale.unlink()
     cmd = [
         str(rattle_run),
         "--proved",
