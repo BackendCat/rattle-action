@@ -185,6 +185,48 @@ fn after() -> usize { 1 }
         self.assertIn("struct Inline { value: usize, }", stripped)
         self.assertIn("fn after() -> usize { 1 }", stripped)
 
+    def test_strips_ghost_with_shifts_inside_brackets_and_parens(self) -> None:
+        src = (
+            "struct S { ghost buf: [u8; 1 << 4], keep: usize }\n"
+            "struct T { ghost x: Foo<[u8; 1 << 4]>, ghost y: Bar<[u8; 8 >> 1], u8>, keep: usize }\n"
+        )
+        stripped = strip_source(src)
+        self.assertEqual(
+            stripped.splitlines(),
+            [
+                "struct S {  keep: usize }",
+                "struct T {   keep: usize }",
+            ],
+        )
+
+    def test_strips_ghost_block_followed_by_attributed_or_documented_items(self) -> None:
+        src = """
+ghost fn helper(x: usize) -> usize {
+    x + 1
+}
+
+#[total]
+fn real(x: usize) -> usize {
+    x
+}
+
+ghost fn contracted(x: usize) -> usize
+    requires { x < 10 }
+{
+    x + 1
+}
+
+/// doc comment
+const LIMIT: usize = 10;
+"""
+        stripped = strip_source(src)
+        self.assertNotIn("helper", stripped)
+        self.assertNotIn("contracted", stripped)
+        self.assertNotIn("#[total]", stripped)
+        self.assertIn("fn real(x: usize) -> usize {", stripped)
+        self.assertIn("/// doc comment", stripped)
+        self.assertIn("const LIMIT: usize = 10;", stripped)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -245,6 +245,7 @@ def _skip_ghost(text: str, i: int) -> int:
     depth_paren = 0
     depth_bracket = 0
     depth_angle = 0
+    closed_brace = False
     while i < n:
         ch = text[i]
         raw_end = _skip_raw_string(text, i)
@@ -271,6 +272,8 @@ def _skip_ghost(text: str, i: int) -> int:
             if depth_brace == 0 and depth_paren == 0 and depth_bracket == 0:
                 return i
             depth_brace = max(0, depth_brace - 1)
+            if depth_brace == 0 and depth_paren == 0 and depth_bracket == 0 and depth_angle == 0:
+                closed_brace = True
         elif ch == "(":
             depth_paren += 1
         elif ch == ")":
@@ -279,9 +282,15 @@ def _skip_ghost(text: str, i: int) -> int:
             depth_bracket += 1
         elif ch == "]":
             depth_bracket = max(0, depth_bracket - 1)
-        elif ch == "<" and depth_brace == 0:
+        elif ch == "<" and depth_brace == 0 and depth_bracket == 0 and depth_paren == 0:
             depth_angle += 1
-        elif ch == ">" and depth_brace == 0 and text[i - 1] != "-":
+        elif (
+            ch == ">"
+            and depth_brace == 0
+            and depth_bracket == 0
+            and depth_paren == 0
+            and text[i - 1] != "-"
+        ):
             depth_angle = max(0, depth_angle - 1)
         elif (
             ch in ",;"
@@ -298,9 +307,29 @@ def _skip_ghost(text: str, i: int) -> int:
             and depth_bracket == 0
             and depth_angle == 0
         ):
-            # ghost import or field may end at newline after a closing brace
+            # ghost import, field, or block item may end at newline before the next item
             rest = text[i + 1 :].lstrip()
-            if rest.startswith(("fn ", "pub ", "struct ", "enum ", "impl ", "trait ", "mod ", "use ", "}")):
+            item_starts = (
+                "fn ",
+                "pub ",
+                "struct ",
+                "enum ",
+                "impl ",
+                "trait ",
+                "mod ",
+                "use ",
+                "const ",
+                "type ",
+                "static ",
+                "unsafe ",
+                "async ",
+                "extern ",
+                "ghost ",
+                "}",
+            )
+            if rest.startswith(item_starts) or (
+                closed_brace and rest.startswith(("#", "///", "//!"))
+            ):
                 return i
         i += 1
     return n
